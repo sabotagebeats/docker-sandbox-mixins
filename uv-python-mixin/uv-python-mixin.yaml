@@ -60,13 +60,14 @@ capabilities:
             /usr/local/bin/uv python install "$PY_VER"
 
             # Prefer an exact binary name match, then a patch-suffixed match (e.g. python3.13.2).
-            PY_BIN="$(find "$UV_PYTHON_INSTALL_DIR" -type f \( -name "python${PY_VER}" -o -name "python${PY_VER}.*" \) | sort | tail -n 1)"
+            # Restrict to bin/ and skip *-config scripts so we don't pick up man pages or helper scripts.
+            PY_BIN="$(find "$UV_PYTHON_INSTALL_DIR" -path '*/bin/python*' -type f -executable ! -name '*-config' \( -name "python${PY_VER}" -o -name "python${PY_VER}.*" \) | sort | tail -n 1)"
 
             # Fallback for exact patch requests (3.12.7 -> python3.12).
             if [ -z "$PY_BIN" ]; then
               PY_MAJOR_MINOR="$(printf '%s' "$PY_VER" | awk -F. '{if (NF>=2) print $1"."$2}')"
               if [ -n "$PY_MAJOR_MINOR" ]; then
-                PY_BIN="$(find "$UV_PYTHON_INSTALL_DIR" -type f -name "python${PY_MAJOR_MINOR}" | sort | tail -n 1)"
+                PY_BIN="$(find "$UV_PYTHON_INSTALL_DIR" -path '*/bin/python*' -type f -executable ! -name '*-config' -name "python${PY_MAJOR_MINOR}" | sort | tail -n 1)"
               fi
             fi
 
