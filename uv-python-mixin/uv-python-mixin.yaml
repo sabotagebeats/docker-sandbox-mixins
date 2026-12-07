@@ -1,0 +1,91 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+displayName: Python (uv) Toolchain
+description: Standalone Python via uv with ensurepip intact—zero Debian PEP 668 conflicts.
+provides:
+  - "python@3.12.0"
+
+args:
+  python_version:
+    default: "3.12"
+    description: Python version to activate at sandbox startup (e.g., 3.11, 3.12, 3.13, or 3.12.7).
+
+build: |
+  FROM debian:bookworm-slim AS builder
+
+  RUN apt-get update && apt-get install -y --no-install-recommends \
+      curl ca-certificates xz-utils \
+      && rm -rf /var/lib/apt/lists/*
+
+  RUN mkdir -p /overlay/usr/local/bin /overlay/opt/uv/python /overlay/etc/profile.d && \
+      UV_URL="https://astral.sh/uv/install.sh" && \
+      curl -LsSf "$UV_URL" | env UV_INSTALL_DIR="/overlay/usr/local/bin" sh && \
+      UV_PYTHON_INSTALL_DIR="/overlay/opt/uv/python" /overlay/usr/local/bin/uv python install 3.12 && \
+      PY_BIN=$(find /overlay/opt/uv/python -type f -name "python3.12" | head -n 1) && \
+      REL_PY=${PY_BIN#/overlay} && \
+      ln -sf "$REL_PY" /overlay/usr/local/bin/python3 && \
+      ln -sf "$REL_PY" /overlay/usr/local/bin/python && \
+      printf 'export UV_PYTHON_INSTALL_DIR="/opt/uv/python"\n' > /overlay/etc/profile.d/uv-python.sh
+
+  FROM scratch
+  COPY --from=builder /overlay /
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          - pypi.org
+          - files.pythonhosted.org
+          - github.com
+          - "*.githubusercontent.com"
+
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      startup:
+        - user: "0"
+          description: Activate requested Python version via uv
+          command: |
+            set -eu
+            export UV_PYTHON_INSTALL_DIR="/opt/uv/python"
+            PY_VER="${{ kit.args.python_version }}"
+
+            if [ -z "$PY_VER" ]; then
+              echo "uv-python-mixin: python_version is empty" >&2
+              exit 1
+            fi
+
+            # Ensure requested version is installed (no-op if already present).
+            /usr/local/bin/uv python install "$PY_VER"
+
+            # Prefer an exact binary name match, then a patch-suffixed match (e.g. python3.13.2).
+            PY_BIN="$(find "$UV_PYTHON_INSTALL_DIR" -type f \( -name "python${PY_VER}" -o -name "python${PY_VER}.*" \) | sort | tail -n 1)"
+
+            # Fallback for exact patch requests (3.12.7 -> python3.12).
+            if [ -z "$PY_BIN" ]; then
+              PY_MAJOR_MINOR="$(printf '%s' "$PY_VER" | awk -F. '{if (NF>=2) print $1"."$2}')"
+              if [ -n "$PY_MAJOR_MINOR" ]; then
+                PY_BIN="$(find "$UV_PYTHON_INSTALL_DIR" -type f -name "python${PY_MAJOR_MINOR}" | sort | tail -n 1)"
+              fi
+            fi
+
+            if [ -z "$PY_BIN" ] || [ ! -x "$PY_BIN" ]; then
+              echo "uv-python-mixin: failed to locate Python binary for version '$PY_VER' under $UV_PYTHON_INSTALL_DIR" >&2
+              find "$UV_PYTHON_INSTALL_DIR" -maxdepth 4 -type f -name 'python*' | sort >&2 || true
+              exit 1
+            fi
+
+            ln -sf "$PY_BIN" /usr/local/bin/python3
+            ln -sf "$PY_BIN" /usr/local/bin/python
+
+            # Sanity check that the selected interpreter runs.
+            /usr/local/bin/python3 --version
+
+  - type: com.docker.sandbox/agent-context@1
+    config:
+      content: |
+        Python ${{ kit.args.python_version }} (standalone CPython with `ensurepip`) and `uv` are installed in `/usr/local/bin` (`UV_PYTHON_INSTALL_DIR=/opt/uv/python`).
+        - Prefer `uv venv` + `uv pip install <pkg>` (or `uv run` / `uv sync`) for speed.
+        - Standard `python3 -m venv .venv` also works cleanly if a script or tool expects it.
+        - Never run `apt-get install python3-pip` or modify `/usr/bin/python3`.

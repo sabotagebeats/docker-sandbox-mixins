@@ -1,0 +1,93 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+displayName: Node.js Toolchain
+description: Standalone Node.js, npm, npx, and corepack managed via fnm.
+provides:
+  - "node@22.0.0"
+
+args:
+  node_version:
+    default: "22"
+    description: Node.js major or exact version to activate at startup (e.g., 20, 22, 24, or 22.14.0).
+
+build: |
+  FROM debian:bookworm-slim AS builder
+
+  RUN apt-get update && apt-get install -y --no-install-recommends \
+      curl ca-certificates unzip xz-utils \
+      && rm -rf /var/lib/apt/lists/*
+
+  RUN mkdir -p /overlay/usr/local/bin /overlay/opt/fnm /overlay/etc/profile.d && \
+      FNM_URL="https://fnm.vercel.app/install" && \
+      curl -fsSL "$FNM_URL" | bash -s -- --install-dir "/overlay/usr/local/bin" --skip-shell && \
+      FNM_DIR="/overlay/opt/fnm" /overlay/usr/local/bin/fnm install 22 && \
+      NODE_VER=$(ls /overlay/opt/fnm/node-versions | head -n 1) && \
+      ln -sf "/opt/fnm/node-versions/${NODE_VER}/installation/bin/node" /overlay/usr/local/bin/node && \
+      ln -sf "/opt/fnm/node-versions/${NODE_VER}/installation/bin/npm" /overlay/usr/local/bin/npm && \
+      ln -sf "/opt/fnm/node-versions/${NODE_VER}/installation/bin/npx" /overlay/usr/local/bin/npx && \
+      ln -sf "/opt/fnm/node-versions/${NODE_VER}/installation/bin/corepack" /overlay/usr/local/bin/corepack && \
+      printf 'export FNM_DIR="/opt/fnm"\n' > /overlay/etc/profile.d/fnm.sh
+
+  FROM scratch
+  COPY --from=builder /overlay /
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          - registry.npmjs.org
+          - nodejs.org
+          - github.com
+          - "*.githubusercontent.com"
+
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      startup:
+        - user: "0"
+          description: Activate requested Node.js version via fnm
+          command: |
+            set -eu
+            export FNM_DIR="/opt/fnm"
+            NODE_VER="${{ kit.args.node_version }}"
+
+            if [ -z "$NODE_VER" ]; then
+              echo "node-mixin: node_version is empty" >&2
+              exit 1
+            fi
+
+            # Normalize common "v22" / "v22.14.0" input to fnm's expected form.
+            NODE_VER_NORM="$(printf '%s' "$NODE_VER" | sed 's/^v//')"
+
+            # Install requested version (no-op if already present).
+            /usr/local/bin/fnm install "$NODE_VER_NORM"
+
+            # Resolve installed directory (handles major-only and exact version inputs).
+            NODE_DIR=""
+            if [ -d "/opt/fnm/node-versions/v${NODE_VER_NORM}/installation/bin" ]; then
+              NODE_DIR="/opt/fnm/node-versions/v${NODE_VER_NORM}"
+            else
+              NODE_DIR="$(ls -d "/opt/fnm/node-versions/v${NODE_VER_NORM}"*/installation/bin 2>/dev/null | sed 's#/installation/bin$##' | sort -V | tail -n 1 || true)"
+            fi
+
+            if [ -z "$NODE_DIR" ] || [ ! -x "${NODE_DIR}/installation/bin/node" ]; then
+              echo "node-mixin: failed to locate Node.js installation for version '$NODE_VER' under $FNM_DIR/node-versions" >&2
+              ls -1 "$FNM_DIR/node-versions" >&2 2>/dev/null || true
+              exit 1
+            fi
+
+            ln -sf "${NODE_DIR}/installation/bin/node" /usr/local/bin/node
+            ln -sf "${NODE_DIR}/installation/bin/npm" /usr/local/bin/npm
+            ln -sf "${NODE_DIR}/installation/bin/npx" /usr/local/bin/npx
+            ln -sf "${NODE_DIR}/installation/bin/corepack" /usr/local/bin/corepack
+
+            # Sanity check that the selected binaries run.
+            /usr/local/bin/node --version
+            /usr/local/bin/npm --version
+
+  - type: com.docker.sandbox/agent-context@1
+    config:
+      content: |
+        Node.js ${{ kit.args.node_version }} (`node`, `npm`, `npx`, `corepack`) is installed in `/usr/local/bin` (`FNM_DIR=/opt/fnm`).
+        - Use `npm`, `npx`, or `corepack enable` (for pnpm/yarn) normally for Node.js projects.

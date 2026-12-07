@@ -1,0 +1,49 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+displayName: Native C/C++ Build Toolchain
+description: Installs gcc, g++, make, cmake, pkg-config, and common dev headers (libpq, libssl, libffi) for native Python/Node extensions.
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          - deb.debian.org
+          - security.debian.org
+
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      startup:
+        - user: "0"
+          description: Install C/C++ build tools and development headers
+          command: |
+            set -eu
+
+            # Install at startup (not build time) to keep the mixin small and composable.
+            # First run requires apt repo network access from the sandbox runtime policy.
+            if ! command -v gcc >/dev/null 2>&1; then
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                build-essential \
+                cmake \
+                pkg-config \
+                libpq-dev \
+                libssl-dev \
+                libffi-dev \
+                zlib1g-dev
+              rm -rf /var/lib/apt/lists/*
+            fi
+
+            # Sanity check core tools are usable.
+            gcc --version >/dev/null
+            g++ --version >/dev/null
+            make --version >/dev/null
+            cmake --version >/dev/null
+            pkg-config --version >/dev/null
+
+  - type: com.docker.sandbox/agent-context@1
+    config:
+      content: |
+        Native C/C++ build tools (`gcc`, `g++`, `make`, `cmake`, `pkg-config`) and development headers (`libpq-dev`, `libssl-dev`, `libffi-dev`, `zlib1g-dev`) are installed at sandbox startup (first start needs Debian apt repo access).
+        - Use this when building native Python wheels or `node-gyp` addons.
